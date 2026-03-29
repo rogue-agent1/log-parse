@@ -1,6 +1,6 @@
-# log_parse
+# log-parse
 
-Log file parser — filter, stats, pattern extraction
+Log file parser and analyzer
 
 ## Usage
 
@@ -8,6 +8,7 @@ Log file parser — filter, stats, pattern extraction
 python3 log_parse.py --help
 ```
 
-## License
+## Features
 
-MIT
+- Zero dependencies (Python 3.8+)
+- Single file implementation

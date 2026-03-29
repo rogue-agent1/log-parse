@@ -1,25 +1,39 @@
 #!/usr/bin/env python3
-"""Log parser — filter by level, time range, pattern; basic stats."""
-import sys, re, collections
-LEVELS={"DEBUG":0,"INFO":1,"WARN":2,"WARNING":2,"ERROR":3,"FATAL":4,"CRITICAL":4}
-def parse_line(line):
-    m=re.match(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})?.*?\b(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL|CRITICAL)\b(.*)",line,re.I)
-    if m: return {"time":m.group(1),"level":m.group(2).upper(),"msg":m.group(3).strip(),"raw":line}
-    return {"time":None,"level":None,"msg":line.strip(),"raw":line}
-def cli():
-    if len(sys.argv)<2: print("Usage: log_parse <file> [--level WARN] [--grep PATTERN] [--stats]"); sys.exit(1)
-    with open(sys.argv[1]) as f: lines=f.readlines()
-    min_level=LEVELS.get(sys.argv[sys.argv.index("--level")+1].upper(),0) if "--level" in sys.argv else 0
-    grep=sys.argv[sys.argv.index("--grep")+1] if "--grep" in sys.argv else None
-    entries=[parse_line(l) for l in lines]
-    if "--stats" in sys.argv:
-        counts=collections.Counter(e["level"] for e in entries if e["level"])
-        for lvl in ["DEBUG","INFO","WARN","ERROR","FATAL"]:
-            if counts.get(lvl): print(f"  {lvl:>8}: {counts[lvl]}")
-        print(f"  {'TOTAL':>8}: {len(entries)}")
-        return
-    for e in entries:
-        if e["level"] and LEVELS.get(e["level"],0)<min_level: continue
-        if grep and not re.search(grep, e["raw"], re.I): continue
-        print(e["raw"].rstrip())
-if __name__=="__main__": cli()
+"""log_parse - Log file analyzer."""
+import sys, argparse, json, re
+from collections import Counter, defaultdict
+
+PATTERNS = {"apache": r'(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+) \S+" (\d+) (\d+)', "nginx": r'(\S+) - \S+ \[([^\]]+)\] "(\S+) (\S+) \S+" (\d+) (\d+)', "syslog": r'(\S+ +\d+ \d+:\d+:\d+) (\S+) (\S+?)(?:\[\d+\])?: (.+)'}
+
+def parse_line(line, fmt="auto"):
+    for name, pattern in PATTERNS.items():
+        m = re.match(pattern, line)
+        if m:
+            groups = m.groups()
+            if name in ("apache", "nginx"):
+                return {"format": name, "ip": groups[0], "time": groups[1], "method": groups[2], "path": groups[3], "status": int(groups[4]), "size": int(groups[5])}
+            elif name == "syslog":
+                return {"format": name, "time": groups[0], "host": groups[1], "service": groups[2], "message": groups[3]}
+    return {"format": "unknown", "raw": line.strip()}
+
+def main():
+    p = argparse.ArgumentParser(description="Log parser")
+    p.add_argument("file")
+    p.add_argument("--top-ips", type=int, default=10)
+    p.add_argument("--top-paths", type=int, default=10)
+    p.add_argument("--errors", action="store_true")
+    p.add_argument("--limit", type=int, default=0)
+    args = p.parse_args()
+    with open(args.file) as f:
+        lines = f.readlines()
+    if args.limit: lines = lines[:args.limit]
+    entries = [parse_line(l) for l in lines if l.strip()]
+    ips = Counter(e.get("ip","") for e in entries if e.get("ip"))
+    paths = Counter(e.get("path","") for e in entries if e.get("path"))
+    statuses = Counter(e.get("status",0) for e in entries if e.get("status"))
+    errors = [e for e in entries if e.get("status", 0) >= 400]
+    result = {"total_lines": len(entries), "formats": Counter(e["format"] for e in entries), "top_ips": ips.most_common(args.top_ips), "top_paths": paths.most_common(args.top_paths), "status_codes": dict(statuses)}
+    if args.errors: result["errors"] = errors[:50]
+    print(json.dumps(result, indent=2))
+
+if __name__ == "__main__": main()
